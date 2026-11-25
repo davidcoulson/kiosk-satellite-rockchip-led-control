@@ -6,7 +6,7 @@
   "version": "0.2.6-20261112",
   "minAndroidSdk": 24,
   "entryClass": "me.jxl.kiosk.plugins.rockchip.RockchipLedPlugin",
-  "description": "Control the RGB status LED on compatible panels with a /dev/ledjni driver. Set its color, brightness and effect here or through Home Assistant.",
+  "description": "Control the RGB status LED on compatible panels with a /dev/ledjni driver or adwdev LED nodes. Set its color, brightness and effect here or through Home Assistant.",
   "icon": "icon.png",
   "author": "David Coulson",
   "license": "Apache-2.0",
@@ -102,6 +102,22 @@
       "max": 255,
       "step": 1,
       "default": 15,
+      "group": "Hardware"
+    },
+    {
+      "key": "channelOrder",
+      "type": "select",
+      "title": "LED color order",
+      "description": "The color sent to the panel's red, green and blue outputs in turn. Change it if Test red, green and blue lights the wrong colors. GRB swaps red and green, as on some RK3566 adwdev panels.",
+      "options": [
+        "RGB",
+        "RBG",
+        "GRB",
+        "GBR",
+        "BRG",
+        "BGR"
+      ],
+      "default": "RGB",
       "group": "Hardware"
     },
     {

@@ -12,6 +12,33 @@ final class LedMath {
             throw new IllegalArgumentException("Invalid LED channel range");
         return (int)Math.round(channel * brightness * limit / 25500.0);
     }
+    /**
+     * On/off levels for binary LEDs such as the adwdev nodes. A channel lights
+     * when it is at least half of the brightest channel in the frame, so hue
+     * survives as one of the seven mixes those LEDs can show (cyan stays
+     * cyan, orange becomes yellow) and an all-zero frame turns everything off.
+     */
+    static int[] binary(int r, int g, int b) {
+        int max=Math.max(r,Math.max(g,b));
+        if (max<=0) return new int[3];
+        return new int[]{r*2>=max?1:0,g*2>=max?1:0,b*2>=max?1:0};
+    }
+    /** The six channel orders a panel can be wired in. */
+    static final String[] ORDERS={"RGB","RBG","GRB","GBR","BRG","BGR"};
+    /**
+     * Rearranges logical {r,g,b} for a panel wired in another order. Letter i
+     * names the colour sent to output i (the driver's red, green, blue
+     * channel in turn), so "GRB" sends green to the red output and red to the
+     * green one. Anything that is not one of ORDERS, including a missing
+     * setting from an older install, leaves the order as RGB.
+     */
+    static int[] reorder(int[] rgb, Object order) {
+        if (!(order instanceof String) || !java.util.Arrays.asList(ORDERS).contains(order)) return rgb;
+        String letters=(String)order;
+        int[] out=new int[3];
+        for (int i=0;i<3;i++) out[i]=rgb["RGB".indexOf(letters.charAt(i))];
+        return out;
+    }
     static int[] hue(double hue) {
         double h = (hue-Math.floor(hue))*6;
         double x = 1-Math.abs(h%2-1);

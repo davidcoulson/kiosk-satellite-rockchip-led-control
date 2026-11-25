@@ -56,6 +56,9 @@ documentation correction that 0.2.4 shipped without a build of its own.
 
 ## Unreleased
 
+- **adwdev LED support for RK3566 wall panels** (issue #2). Panels whose LEDs are the `adw-rk3288-control` driver's binary `adwred`, `adwgreen` and `adwblue` sysfs nodes now work. `/dev/ledjni` is still tried first. The nodes are on/off, so each frame lights the colours that are at least half of its brightest channel and only changes are written. A missing colour node is skipped, a denied one reports a permission error, and root fallback reaches the same fixed paths through the helper. The nodes are opened write-only without `O_CREAT`, so a missing node is never created.
+- **LED color order** setting with all six orders (RGB, RBG, GRB, GBR, BRG, BGR), default RGB, for panels whose LEDs are wired in another order. GRB fixes the red and green swap in issue #2. It applies to every LED interface, `/dev/ledjni` included, and only at the hardware, so settings and Home Assistant keep showing the colour you see.
+
 - Plugin 0.2.5-20261019.1: the package build now includes `assets/`, so the icon added in 0.2.5-20261019 is in the ZIP (it was missing, which hid the plugin from Community Plugins).
 
 - Plugin 0.2.5-20261019: adds an icon for Community Plugins and Browse plugins.

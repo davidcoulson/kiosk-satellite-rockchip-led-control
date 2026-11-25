@@ -32,14 +32,19 @@ public final class RockchipLedPlugin implements KioskPlugin {
     // option in Home Assistant's effect dropdown, only via this plugin's own
     // Settings screen (which validates against the full EFFECTS above).
     private static final String[] ENTITY_EFFECTS=Arrays.copyOfRange(EFFECTS,1,EFFECTS.length);
-    // probe() returns -errno from open("/dev/ledjni"). These two mean the
-    // node is not there at all, which is the one failure no amount of
+    // probe() returns -errno from open("/dev/ledjni"), and adwProbe() the
+    // same for the adwdev sysfs nodes. These two mean the node is not there
+    // at all, which is the one failure no amount of
     // retrying, permission fixing or root escalation can clear -- root
     // cannot conjure a device node the kernel never published. EACCES (-13)
     // is deliberately NOT here: that node exists, and the root fallback may
     // still reach it.
     private static final int ENOENT=-2;
     private static final int ENODEV=-19;
+    private static final String LEDJNI_NODE="/dev/ledjni node";
+    private static final String ADWDEV_NODE="adwdev LED nodes";
+    /** The device the current transport drives, for error messages. */
+    private String node=LEDJNI_NODE;
     private final AtomicBoolean alive=new AtomicBoolean();
     private PluginHost host;
     private ScheduledExecutorService worker;
@@ -121,6 +126,10 @@ public final class RockchipLedPlugin implements KioskPlugin {
      * before any state is built, converts that into what it actually is:
      * this plugin cannot be enabled on this panel.
      *
+     * Two LED interfaces count: the /dev/ledjni driver and the adwdev sysfs
+     * nodes (adw-rk3288-control, issue #2). Either one opening is enough, and
+     * the refusal reports the one that exists but will not open, if any.
+     *
      * Runs before alive/worker are set up, so a throw leaves nothing to
      * unwind.
      *
@@ -162,12 +171,14 @@ public final class RockchipLedPlugin implements KioskPlugin {
         try {
             if(!loaded){NativeLed.load(host.nativeLibraryPath("rockchip_led"));loaded=true;}
         } catch(Throwable unavailable){return;}
-        int result=NativeLed.probe();
-        if(result==0)return;
+        int ledjni=NativeLed.probe();
+        if(ledjni==0)return;
+        int adwdev=NativeLed.adwProbe();
+        if(adwdev==0)return;
         throw new IllegalStateException(
-            (result==ENOENT||result==ENODEV
-                ?"This panel has no /dev/ledjni device, so there is no LED for this plugin to control. "
-                :error(result)+" ")+
+            (missing(ledjni)&&missing(adwdev)
+                ?"This panel has no /dev/ledjni device or adwdev LED nodes, so there is no LED for this plugin to control. "
+                :missing(ledjni)?error(adwdev,ADWDEV_NODE)+" ":error(ledjni,LEDJNI_NODE)+" ")+
             "A Rockchip chipset alone does not imply LED support. Turn on Root fallback below if this "+
             "panel is rooted, or Simulation mode to enable the plugin without hardware -- both stay "+
             "reachable while the plugin is off.");
@@ -184,19 +195,28 @@ public final class RockchipLedPlugin implements KioskPlugin {
         else {
             if(!loaded){NativeLed.load(host.nativeLibraryPath("rockchip_led"));loaded=true;}
             LedTransport direct=new LedTransport.Direct();
-            int result=direct.probe();
-            if(result==0)transport=direct;
+            LedTransport adwdev=new LedTransport.Adwdev();
+            int ledjni=direct.probe();
+            int adw=ledjni==0?ENOENT:adwdev.probe();
+            if(ledjni==0){transport=direct;node=LEDJNI_NODE;}
+            else if(adw==0){transport=adwdev;node=ADWDEV_NODE;}
             // Reachable when the node disappears under a running plugin (a
             // driver unload), or when start() could not probe because the
             // native library would not load. A fresh enable is refused by
             // requireDevice long before this.
-            else if(result==ENOENT || result==ENODEV) {status("This panel has no accessible /dev/ledjni device. Rockchip chipset alone does not imply LED support.",true);return;}
-            else if(Boolean.TRUE.equals(settings.get("allowRoot"))) {
-                status("Waiting for root access. Approve Kiosk Satellite in your root manager if prompted.",false);
-                LedTransport.Root root=new LedTransport.Root(host.packagePath(),host.nativeLibraryPath("rockchip_led"));
-                try {result=root.probe();if(result!=0)throw new IllegalStateException(error(result));transport=root;}
-                catch(Exception e){root.close();throw e;}
-            } else {status(error(result)+" Enable root fallback only if this panel is rooted.",true);return;}
+            else if(missing(ledjni)&&missing(adw)) {status("This panel has no accessible /dev/ledjni device or adwdev LED nodes. Rockchip chipset alone does not imply LED support.",true);return;}
+            else {
+                // Exactly one interface exists but will not open: that is the one to escalate.
+                boolean useAdwdev=missing(ledjni);
+                int result=useAdwdev?adw:ledjni;
+                String failed=useAdwdev?ADWDEV_NODE:LEDJNI_NODE;
+                if(Boolean.TRUE.equals(settings.get("allowRoot"))) {
+                    status("Waiting for root access. Approve Kiosk Satellite in your root manager if prompted.",false);
+                    LedTransport.Root root=new LedTransport.Root(host.packagePath(),host.nativeLibraryPath("rockchip_led"),useAdwdev);
+                    try {result=root.probe();if(result!=0)throw new IllegalStateException(error(result,failed));transport=root;node=failed;}
+                    catch(Exception e){root.close();throw e;}
+                } else {status(error(result,failed)+" Enable root fallback only if this panel is rooted.",true);return;}
+            }
         }
         lastFrame=null;lastPower=true;status(transport.label(),false);
     }
@@ -217,6 +237,11 @@ public final class RockchipLedPlugin implements KioskPlugin {
         if(!power){if(lastPower){check(device.off());lastPower=false;}return;}
         int limit=((Number)settings.get("maxDrive")).intValue();double brightness=((Number)settings.get("brightness")).doubleValue();
         int[] drive={LedMath.scale(rgb[0],brightness,limit),LedMath.scale(rgb[1],brightness,limit),LedMath.scale(rgb[2],brightness,limit)};
+        // Some panels wire their colours in another order (issue #2 swaps red
+        // and green). The reorder happens at the hardware edge only, for every
+        // LED interface, so settings, Home Assistant state and the channel
+        // test all keep meaning the colour you see.
+        drive=LedMath.reorder(drive,settings.get("channelOrder"));
         if(!lastPower||!Arrays.equals(drive,lastFrame)){check(device.write(drive[0],drive[1],drive[2]));lastFrame=drive;lastPower=true;}
     }
     private void publish(){
@@ -235,8 +260,9 @@ public final class RockchipLedPlugin implements KioskPlugin {
         host.publishLight("panel",name,ENTITY_EFFECTS,state);
     }
     private void status(String text,boolean error){if(alive.get())host.status(text,error);}
-    private static String error(int code){return "LED access failed (errno "+(-code)+"). "+(code==-13||code==-1?"The device permissions or SELinux policy denied access.":"Check the panel driver and its /dev/ledjni node.");}
-    private static void check(int code){if(code!=0)throw new IllegalStateException(error(code));}
+    private static boolean missing(int code){return code==ENOENT||code==ENODEV;}
+    private static String error(int code,String device){return "LED access failed (errno "+(-code)+"). "+(code==-13||code==-1?"The device permissions or SELinux policy denied access.":"Check the panel driver and its "+device+".");}
+    private void check(int code){if(code!=0)throw new IllegalStateException(error(code,node));}
     private interface Task{void run() throws Exception;}
     private void safe(Task task){
         if(!alive.get())return;

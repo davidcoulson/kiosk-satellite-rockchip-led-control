@@ -78,6 +78,41 @@ public final class LedTest {
             }
         }
         assert LedTransport.Root.quote("a'b").equals("'a'\\''b'");
+        // adwdev LEDs are on/off per colour: hue survives as the nearest mix.
+        assert Arrays.equals(LedMath.binary(0,0,0),new int[]{0,0,0});
+        assert Arrays.equals(LedMath.binary(0,5,8),new int[]{0,1,1});   // #00A8FF at 50%, drive 15: cyan
+        assert Arrays.equals(LedMath.binary(15,0,0),new int[]{1,0,0});
+        assert Arrays.equals(LedMath.binary(15,7,0),new int[]{1,0,0});   // just under half drops out
+        assert Arrays.equals(LedMath.binary(1,1,1),new int[]{1,1,1});    // dim white is still white
+        for(int r=0;r<=15;r++)for(int g=0;g<=15;g++)for(int b=0;b<=15;b++){
+            int[] on=LedMath.binary(r,g,b);
+            for(int c:on)assert c==0||c==1;
+            assert (r|g|b)==0 || on[0]+on[1]+on[2]>0:"a lit frame must light something";
+        }
+        // Channel order: letter i is the colour sent to output i.
+        int[] logical={10,20,30};
+        assert Arrays.equals(LedMath.reorder(logical,"RGB"),new int[]{10,20,30});
+        assert Arrays.equals(LedMath.reorder(logical,"GRB"),new int[]{20,10,30});  // issue #2: red and green swapped
+        assert Arrays.equals(LedMath.reorder(logical,"RBG"),new int[]{10,30,20});
+        assert Arrays.equals(LedMath.reorder(logical,"GBR"),new int[]{20,30,10});
+        assert Arrays.equals(LedMath.reorder(logical,"BRG"),new int[]{30,10,20});
+        assert Arrays.equals(LedMath.reorder(logical,"BGR"),new int[]{30,20,10});
+        assert Arrays.equals(LedMath.reorder(logical,null),logical):"older installs have no order setting";
+        assert Arrays.equals(LedMath.reorder(logical,"XYZ"),logical);
+        Set<String> outputs=new HashSet<>();
+        for(String order:LedMath.ORDERS){
+            int[] out=LedMath.reorder(logical,order);
+            int[] sorted=out.clone();Arrays.sort(sorted);
+            assert Arrays.equals(sorted,logical):order+" must be a permutation";
+            outputs.add(Arrays.toString(out));
+        }
+        assert outputs.size()==6;
+        LedTransport.BinaryLevels levels=new LedTransport.BinaryLevels();
+        assert Arrays.equals(levels.next(0,5,8),new int[]{0,1,1});
+        assert levels.next(0,6,9)==null:"an unchanged on/off state is not rewritten";
+        assert levels.result(-13)==-13;
+        assert levels.next(0,6,9)!=null:"a failed write is retried";
+        levels.reset();assert levels.next(0,6,9)!=null;
         Host host=new Host();RockchipLedPlugin plugin=new RockchipLedPlugin();
         plugin.start(host,defaults());waitFor(() -> host.state!=null);
         assert host.status.startsWith("Simulation");assert host.state.get("on").equals(false);

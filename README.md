@@ -1,6 +1,6 @@
 # Rockchip LED Control for Kiosk Satellite
 
-Control the front RGB status LED on Android panels that expose the vendor `/dev/ledjni` driver. The plugin provides a color picker, brightness control, 25 effects (24 of them selectable from Home Assistant, plus "None" on the plugin's own Settings screen — see below) and an optional Home Assistant RGB light through Kiosk Satellite's ESPHome connection.
+Control the front RGB status LED on Android panels that expose the vendor `/dev/ledjni` driver, or the `adwdev` LED nodes that some RK3566 wall panels publish under `/sys/devices/virtual/adw/adwdev/`. The plugin provides a color picker, brightness control, 25 effects (24 of them selectable from Home Assistant, plus "None" on the plugin's own Settings screen — see below) and an optional Home Assistant RGB light through Kiosk Satellite's ESPHome connection.
 
 Rockchip chipset branding alone does not establish compatibility. This plugin implements the protocol described by [David Coulson in Kiosk Satellite issue #494](https://github.com/jxlarrea/kiosk-satellite/issues/494), with credit to [maxlyth/ha-paneld](https://github.com/maxlyth/ha-paneld) for the original vendor protocol research. It is an independent implementation and includes no vendor binaries or copied fork implementation.
 
@@ -10,7 +10,7 @@ Rockchip chipset branding alone does not establish compatibility. This plugin im
 
 - Kiosk Satellite with **plugin SDK 1 support**. All plugin features use SDK 1, the first public API.
 - Android 7.0 or newer on arm64-v8a, armeabi-v7a or x86_64.
-- A compatible `/dev/ledjni` driver that permits direct access, or a rooted panel with an approved `su` helper path.
+- A compatible `/dev/ledjni` driver or `adwdev` LED nodes that permit direct access, or a rooted panel with an approved `su` helper path.
 - For Home Assistant control, enable Kiosk Satellite's ESPHome connection and native entities and add that device to Home Assistant.
 
 The default configuration leaves the LED off and root fallback disabled. Hardware access failures appear inside the plugin subpage. The plugin does not root the panel, change permissions or modify SELinux policy.
@@ -38,8 +38,13 @@ Normal installation uses the repository URL and GitHub Actions release assets. M
 | Effect period | Controls the cycle length for Pulse, Blink, Rainbow and Random. Candle uses its own flicker timing |
 | Expose to Home Assistant | Publishes an RGB light. While the LED cannot be reached it stays listed with no state, which Home Assistant shows as unknown |
 | Maximum channel drive | Maps a full channel to 1 through 255. Defaults to 15 pending calibration on the actual panel |
+| LED color order | RGB, RBG, GRB, GBR, BRG or BGR: the color sent to the panel's red, green and blue outputs in turn, for panels wired in another order. Applies to every LED interface, at the hardware only, so settings and Home Assistant keep the color you see |
 | Allow root fallback | Allows the fixed LED helper through `su` when direct access is denied |
 | Simulation mode | Exercises controls and effects without touching hardware. The HA light name explicitly identifies simulation |
+
+### adwdev panels
+
+Some RK3566 wall panels use the `adw-rk3288-control` driver instead of `/dev/ledjni`. Its `adwred`, `adwgreen` and `adwblue` nodes are on/off only, so the plugin lights each colour that is at least half as bright as the brightest one in the frame. Colours snap to the seven mixes the LEDs can show, brightness only matters at 0, and fades become on/off steps. The plugin tries `/dev/ledjni` first and uses `adwdev` when that is absent. A missing colour node is skipped. On some panel revisions `adwgreen` drives the red LED and `adwred` the green one, which **LED color order** set to GRB corrects.
 
 The 0 to 15 default follows the conservative range in the original research. It is not a universal calibration or a hardware safety guarantee. Different panels can respond differently. See [hardware verification](docs/hardware-verification.md) before raising it.
 
