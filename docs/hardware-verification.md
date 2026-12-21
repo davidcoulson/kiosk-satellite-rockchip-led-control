@@ -14,7 +14,7 @@ These details come from David Coulson's documented panel implementation at commi
 2. Install and enable the plugin with simulation off, root fallback off and maximum channel drive at 15.
 3. Record the status message. Direct probing opens and closes the node without issuing color commands. Applying settings verifies whether writes work too.
 4. Enable output with moderate brightness. Test red, green and blue individually. Record physical results rather than relying on the HA state.
-5. Test brightness at several levels and run each effect. Check whether the panel needs a lower or higher maximum drive value. The default has not been calibrated for every panel.
+5. Test brightness at several levels and run each effect. Check whether the panel needs a lower or higher maximum drive value. The default has not been calibrated for every panel. Turn on **Fade on and off** and switch output on and off; record whether the fade's steps are acceptable at that drive value.
 6. Disable output, disable the plugin and re-enable it. Confirm no effect worker continues after disable and that the saved output choice behaves as expected.
 7. If direct access is denied and the device is already rooted, enable root fallback and approve the root manager prompt. Check detection, colors and effects again. Denying or canceling the prompt should produce an actionable status without blocking KS settings.
 8. Enable the Home Assistant light and test on/off, RGB, brightness and effects. Verify that commands update the plugin subpage and persisted settings.

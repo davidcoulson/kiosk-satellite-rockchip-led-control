@@ -2,6 +2,7 @@
 package me.jxl.kiosk.plugins.rockchip;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import me.jxl.kiosk.plugins.PluginHost;
 
@@ -42,6 +43,7 @@ public final class LedTest {
     private static Map<String,Object> defaults(){
         Map<String,Object> s=new HashMap<>();
         s.put("power",false);s.put("color","#00A8FF");s.put("brightness",50);s.put("effect","None");s.put("period",2000);
+        s.put("fade",false);s.put("fadeTime",1000);
         s.put("exposeLight",true);s.put("maxDrive",15);s.put("allowRoot",false);s.put("simulation",true);return s;
     }
     private interface Condition{boolean done();}
@@ -49,6 +51,32 @@ public final class LedTest {
         long end=System.nanoTime()+2_000_000_000L;
         while(!condition.done() && System.nanoTime()<end)Thread.sleep(10);
         if(!condition.done())throw new AssertionError("Timed out");
+    }
+    /** The red output a simulated plugin passes through until it reaches goal, without repeats. */
+    private static List<Integer> follow(RockchipLedPlugin plugin,int goal)throws Exception{
+        LedTransport.Simulation led=(LedTransport.Simulation)plugin.transport();
+        List<Integer> seen=new ArrayList<>();
+        long end=System.nanoTime()+2_000_000_000L;
+        while(System.nanoTime()<end){
+            int red=led.output[0];
+            if(seen.isEmpty()||seen.get(seen.size()-1)!=red)seen.add(red);
+            if(red==goal)return seen;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("Output never reached "+goal+": "+seen);
+    }
+    /** Every step moves in direction (1 up, -1 down), with at least one level strictly between 0 and 255. */
+    private static boolean ramps(List<Integer> values,int direction){
+        boolean partial=false;
+        for(int i=0;i<values.size();i++){
+            int v=values.get(i);partial|=v>0&&v<255;
+            if(i>0&&Integer.compare(v,values.get(i-1))!=direction)return false;
+        }
+        return partial;
+    }
+    private static boolean instant(List<Integer> values){
+        for(int v:values)if(v!=0&&v!=255)return false;
+        return true;
     }
     public static void main(String[] args)throws Exception{
         for(int channel=0;channel<=255;channel++){
@@ -77,6 +105,17 @@ public final class LedTest {
                 }
             }
         }
+        // The fade level: linear over a full swing, and a reversal keeps that rate from where it is.
+        LedFade ramp=new LedFade();
+        assert ramp.level(0)==0;
+        ramp.toward(true,1000,0);
+        assert ramp.level(0)==0&&ramp.level(250)==0.25&&ramp.level(1000)==1&&ramp.level(9000)==1;
+        ramp.toward(true,1000,10_000);assert ramp.level(10_000)==1:"heading to the same level must not restart";
+        ramp.toward(false,1000,10_000);assert ramp.level(10_500)==0.5;
+        ramp.toward(true,1000,10_500);assert ramp.level(10_750)==0.75&&ramp.level(11_000)==1;
+        ramp.toward(false,1000,20_000);ramp.toward(false,1000,20_500);assert ramp.level(20_500)==0.5;
+        ramp.toward(true,0,30_000);assert ramp.level(30_000)==1:"no duration switches at once";
+        ramp.toward(false,1000,40_000);ramp.jump(false);assert ramp.level(40_000)==0;
         assert LedTransport.Root.quote("a'b").equals("'a'\\''b'");
         Host host=new Host();RockchipLedPlugin plugin=new RockchipLedPlugin();
         plugin.start(host,defaults());waitFor(() -> host.state!=null);
@@ -131,6 +170,33 @@ public final class LedTest {
         viaRoot.start(rooted,rootSettings);
         viaRoot.stop();
         System.out.println("PASS: root fallback defers the probe to detect() rather than refusing the enable");
+        // Fading through the plugin. Full white at full brightness and drive puts a fade on 0..255.
+        Map<String,Object> fading=defaults();fading.put("fade",true);fading.put("fadeTime",600);
+        fading.put("color","#FFFFFF");fading.put("brightness",100);fading.put("maxDrive",255);
+        Host fadeHost=new Host();RockchipLedPlugin fader=new RockchipLedPlugin();
+        fader.start(fadeHost,fading);waitFor(() -> fadeHost.state!=null);
+        Map<String,Object> on=new HashMap<>();on.put("on",true);
+        long rising=System.nanoTime();fader.onEvent("light.panel",on);
+        List<Integer> rise=follow(fader,255);
+        long risen=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-rising);
+        assert ramps(rise,1):"turning on from Home Assistant should fade in: "+rise;
+        assert risen>=500:"a 600 ms fade finished in "+risen+" ms";
+        fader.execute("off",Collections.emptyMap());
+        List<Integer> fall=follow(fader,0);
+        assert ramps(fall,-1):"Turn LED off should fade out: "+fall;
+        fading.put("fade",false);fader.configure(fading);follow(fader,0);
+        fader.onEvent("light.panel",on);
+        List<Integer> snap=follow(fader,255);
+        assert instant(snap):"with fading off the LED should switch at once: "+snap;
+        fader.stop();
+        // Starting the plugin with the LED on lights it at once rather than fading in.
+        fading.put("fade",true);fading.put("power",true);
+        Host litHost=new Host();RockchipLedPlugin lit=new RockchipLedPlugin();
+        lit.start(litHost,fading);waitFor(() -> litHost.state!=null);
+        List<Integer> start=follow(lit,255);
+        assert instant(start):"the plugin should not fade in on start: "+start;
+        lit.stop();
+        System.out.println("PASS: fading on and off from Home Assistant and Turn LED off, reversal at a steady rate, instant with fading off and on plugin start");
         for(Thread thread:Thread.getAllStackTraces().keySet())assert !thread.isAlive()||!thread.getName().equals("rockchip-led");
         System.out.println("PASS: channel limits, color math, 19 rich effects, 24-effect entity cap, root argument quoting, simulation, HA commands, settings persistence, entity removal and clean worker shutdown.");
     }

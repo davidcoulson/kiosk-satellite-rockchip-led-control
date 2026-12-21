@@ -56,6 +56,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
     // other per-effect timing field here), so restarting an effect always
     // starts from clean state.
     private LedRichEffect richEffect;
+    // Output level for fading on and off, multiplied into brightness each frame.
+    private final LedFade fade=new LedFade();
 
     public void start(PluginHost host, Map<String,Object> settings) {
         this.host=host;
@@ -69,7 +71,10 @@ public final class RockchipLedPlugin implements KioskPlugin {
         Map<String,Object> copy=new HashMap<>(values);
         submit(() -> {
             boolean recheck=transport==null || !Objects.equals(settings.get("simulation"),copy.get("simulation")) || !Objects.equals(settings.get("allowRoot"),copy.get("allowRoot"));
+            boolean first=settings.isEmpty();
             settings=copy; effectStart=System.nanoTime();testStart=-1;lastFrame=null;
+            // The LED comes up at once when the plugin starts, and turning fading off ends a fade in progress.
+            if(first||fadeMs()==0)fade.jump(Boolean.TRUE.equals(copy.get("power")));
             Supplier<LedRichEffect> supplier=LedEffectRegistry.RICH_EFFECTS.get(copy.get("effect"));
             richEffect=supplier!=null?supplier.get():null;
             if (recheck) detect();
@@ -203,22 +208,36 @@ public final class RockchipLedPlugin implements KioskPlugin {
     private void frame() throws Exception {
         LedTransport device=transport;
         if(device==null || !alive.get() || settings.isEmpty())return;
+        long now=TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
         long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-effectStart);
-        boolean power=Boolean.TRUE.equals(settings.get("power"));
+        // Follows every power change, whichever path saved it; a no-op once the fade heads there.
+        fade.toward(Boolean.TRUE.equals(settings.get("power")),fadeMs(),now);
+        double level=fade.level(now);
         int[] baseColor=LedMath.color((String)settings.get("color"));
         int[] rgb=richEffect!=null
             ?richEffect.tick(elapsed,baseColor)
             :LedMath.frame((String)settings.get("effect"),elapsed,((Number)settings.get("period")).doubleValue(),baseColor);
         if(testStart>=0) {
             long test=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-testStart);
-            if(test<3000){power=true;rgb=new int[3];rgb[(int)(test/1000)]=255;}
+            if(test<3000){level=1;rgb=new int[3];rgb[(int)(test/1000)]=255;}
             else{testStart=-1;lastFrame=null;}
         }
-        if(!power){if(lastPower){check(device.off());lastPower=false;}return;}
-        int limit=((Number)settings.get("maxDrive")).intValue();double brightness=((Number)settings.get("brightness")).doubleValue();
+        if(level<=0){if(lastPower){check(device.off());lastPower=false;}return;}
+        int limit=((Number)settings.get("maxDrive")).intValue();double brightness=((Number)settings.get("brightness")).doubleValue()*level;
         int[] drive={LedMath.scale(rgb[0],brightness,limit),LedMath.scale(rgb[1],brightness,limit),LedMath.scale(rgb[2],brightness,limit)};
         if(!lastPower||!Arrays.equals(drive,lastFrame)){check(device.write(drive[0],drive[1],drive[2]));lastFrame=drive;lastPower=true;}
     }
+    /**
+     * Fade duration for turning on or off, 0 when fading is off. Kiosk Satellite does not
+     * pass Home Assistant's transition to plugins, so on/off from Home Assistant uses this too.
+     */
+    private long fadeMs(){
+        if(!Boolean.TRUE.equals(settings.get("fade")))return 0;
+        Object time=settings.get("fadeTime");
+        return time instanceof Number?((Number)time).longValue():1000;
+    }
+    /** For tests, which follow the simulated output. */
+    LedTransport transport(){return transport;}
     private void publish(){
         if(!Boolean.TRUE.equals(settings.get("exposeLight"))){host.removeLight("panel");return;}
         String name=Boolean.TRUE.equals(settings.get("simulation"))?"Rockchip LED (simulation)":"Rockchip LED";

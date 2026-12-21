@@ -86,6 +86,26 @@
       "group": "LED"
     },
     {
+      "key": "fade",
+      "type": "boolean",
+      "title": "Fade on and off",
+      "description": "Fades the LED in and out when it is turned on or off, including from Home Assistant. Brightness, color and effect changes stay instant.",
+      "default": false,
+      "group": "LED"
+    },
+    {
+      "key": "fadeTime",
+      "type": "number",
+      "title": "Fade time",
+      "description": "How long a full fade in or out takes.",
+      "min": 100,
+      "max": 5000,
+      "step": 100,
+      "default": 1000,
+      "unit": "ms",
+      "group": "LED"
+    },
+    {
       "key": "exposeLight",
       "type": "boolean",
       "title": "Expose to Home Assistant",
