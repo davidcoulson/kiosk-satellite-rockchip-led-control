@@ -67,7 +67,7 @@ public final class LedTest {
     private static Map<String,Object> defaults(){
         Map<String,Object> s=new HashMap<>();
         s.put("power",false);s.put("color","#00A8FF");s.put("brightness",50);s.put("effect","None");s.put("period",2000);
-        s.put("fade",false);s.put("fadeTime",1000);
+        s.put("fade",false);s.put("fadeTime",500);
         s.put("exposeLight",true);s.put("maxDrive",15);s.put("allowRoot",false);s.put("simulation",true);return s;
     }
     private interface Condition{boolean done();}
@@ -238,7 +238,7 @@ public final class LedTest {
         lit.stop();
         // The default drive has 16 levels, so rounding alone changes the output 15 times over a fade.
         // Dithering at the fast fade interval changes it far more often, then takes the last levels once each.
-        Map<String,Object> coarse=defaults();coarse.put("fade",true);coarse.put("power",true);
+        Map<String,Object> coarse=defaults();coarse.put("fade",true);coarse.put("fadeTime",1000);coarse.put("power",true);
         coarse.put("color","#FFFFFF");coarse.put("brightness",100);
         Host coarseHost=new Host();RockchipLedPlugin stepped=new RockchipLedPlugin();
         stepped.start(coarseHost,coarse);waitFor(() -> coarseHost.state!=null);follow(stepped,15);
@@ -304,7 +304,7 @@ public final class LedTest {
         Map<String,Object> shared=defaults();shared.put("color","#FFFFFF");shared.put("brightness",100);shared.put("maxDrive",255);
         Host haHost=new Host();RockchipLedPlugin ha=new RockchipLedPlugin();
         ha.start(haHost,shared);waitFor(() -> haHost.fadeTime!=null);
-        assert !haHost.fade&&haHost.fadeTime==1000;
+        assert !haHost.fade&&haHost.fadeTime==500;
         ha.onEvent("switch.fade",on);waitFor(() -> haHost.saved!=null);
         assert haHost.fade&&haHost.saved.get("fade").equals(true)&&haHost.saved.get("power").equals(false);
         for(double[] sent:new double[][]{{640,600},{100,100},{2000,2000},{149,100},{600,600}}){

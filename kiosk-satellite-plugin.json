@@ -99,7 +99,7 @@
       "min": 100,
       "max": 2000,
       "step": 100,
-      "default": 1000,
+      "default": 500,
       "unit": "ms",
       "group": "LED"
     },

@@ -284,7 +284,7 @@ public final class RockchipLedPlugin implements KioskPlugin {
     private long fadeMs(){return Boolean.TRUE.equals(settings.get("fade"))?fadeTime():0;}
     private long fadeTime(){
         Object time=settings.get("fadeTime");
-        return time instanceof Number?((Number)time).longValue():1000;
+        return time instanceof Number?((Number)time).longValue():500;
     }
     /** Applies a fade setting changed in Home Assistant. Leaves the light and its effect alone. */
     private void saveFade(String key,Object value){
