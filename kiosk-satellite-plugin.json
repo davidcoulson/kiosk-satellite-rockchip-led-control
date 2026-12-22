@@ -86,10 +86,28 @@
       "group": "LED"
     },
     {
+      "key": "fade",
+      "type": "boolean",
+      "title": "Fade enable",
+      "default": false,
+      "group": "LED"
+    },
+    {
+      "key": "fadeTime",
+      "type": "number",
+      "title": "Fade time",
+      "min": 100,
+      "max": 2000,
+      "step": 100,
+      "default": 500,
+      "unit": "ms",
+      "group": "LED"
+    },
+    {
       "key": "exposeLight",
       "type": "boolean",
       "title": "Expose to Home Assistant",
-      "description": "Adds an RGB light to the kiosk ESPHome device when the LED is available.",
+      "description": "Adds an RGB light and its fade settings to the kiosk ESPHome device.",
       "default": true,
       "group": "Home Assistant"
     },

@@ -20,9 +20,11 @@ interface LedTransport extends AutoCloseable {
         public void close() {}
     }
     final class Simulation implements LedTransport {
+        /** The last output, all zero while off. There is no hardware to read back, so tests follow this. */
+        volatile int[] output = new int[3];
         public int probe() { return 0; }
-        public int write(int r, int g, int b) { return 0; }
-        public int off() { return 0; }
+        public int write(int r, int g, int b) { output = new int[]{r, g, b}; return 0; }
+        public int off() { output = new int[3]; return 0; }
         public String label() { return "Simulation mode. No hardware is being changed."; }
         public void close() {}
     }

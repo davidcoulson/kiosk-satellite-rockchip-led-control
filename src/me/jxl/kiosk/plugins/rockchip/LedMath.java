@@ -7,10 +7,12 @@ final class LedMath {
         int rgb = Integer.parseInt(hex.substring(1),16);
         return new int[]{rgb>>16 & 255,rgb>>8 & 255,rgb & 255};
     }
-    static int scale(int channel, double brightness, int limit) {
+    static int scale(int channel, double brightness, int limit) { return (int)Math.round(drive(channel,brightness,limit)); }
+    /** The exact drive for a channel, before it is brought to a whole level. */
+    static double drive(int channel, double brightness, int limit) {
         if (channel<0 || channel>255 || !Double.isFinite(brightness) || brightness<0 || brightness>100 || limit<1 || limit>255)
             throw new IllegalArgumentException("Invalid LED channel range");
-        return (int)Math.round(channel * brightness * limit / 25500.0);
+        return channel * brightness * limit / 25500.0;
     }
     static int[] hue(double hue) {
         double h = (hue-Math.floor(hue))*6;
