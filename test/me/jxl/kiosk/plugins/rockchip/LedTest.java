@@ -253,6 +253,53 @@ public final class LedTest {
         stepped.stop();
         System.out.println("PASS: a fade at drive 15 dithers between levels, ends in single steps and then holds still");
         System.out.println("PASS: fading on and off from Home Assistant and Turn LED off, reversal at a steady rate, instant with fading off and on plugin start");
+        // A fade-out starts from what the effect shows, whichever way the LED is turned off, and turning
+        // it back on part-way continues from there. Pulse starts near dark, so restarting it is a big drop.
+        Map<String,Object> pulsing=defaults();pulsing.put("fade",true);pulsing.put("fadeTime",600);pulsing.put("power",true);
+        pulsing.put("color","#FFFFFF");pulsing.put("brightness",100);pulsing.put("maxDrive",255);
+        pulsing.put("effect","Pulse");pulsing.put("period",2000);
+        Map<String,Object> pulsingOff=new HashMap<>(pulsing);pulsingOff.put("power",false);
+        Map<String,Object> off=Collections.<String,Object>singletonMap("on",false);
+        for(String way:new String[]{"Home Assistant","the settings page","Turn LED off"}){
+            Host pulseHost=new Host();RockchipLedPlugin pulse=new RockchipLedPlugin();
+            pulse.start(pulseHost,pulsing);waitFor(() -> pulseHost.state!=null);
+            LedTransport.Simulation led=(LedTransport.Simulation)pulse.transport();
+            waitFor(() -> led.output[0]>=220);
+            if(way.equals("Home Assistant"))pulse.onEvent("light.panel",off);
+            else if(way.equals("the settings page"))pulse.configure(pulsingOff);
+            else pulse.execute("off",Collections.emptyMap());
+            waitFor(() -> led.output[0]<180);int first=led.output[0];
+            assert first>90:"turning off from "+way+" should fade from the effect's brightness, not drop to "+first;
+            if(way.equals("Home Assistant"))pulse.onEvent("light.panel",on);else pulse.configure(pulsing);
+            int lowest=255;
+            for(long end=System.nanoTime()+300_000_000L;System.nanoTime()<end;Thread.sleep(5))lowest=Math.min(lowest,led.output[0]);
+            assert lowest>60:"turning back on after "+way+" should continue from there, not drop to "+lowest;
+            pulse.stop();
+        }
+        // Turned off while it cannot be reached, the LED stays dark when access comes back.
+        for(boolean button:new boolean[]{true,false}){
+            Map<String,Object> reachable=defaults();reachable.put("fade",true);reachable.put("power",true);
+            reachable.put("color","#FFFFFF");reachable.put("brightness",100);reachable.put("maxDrive",255);
+            Host lostHost=new Host();RockchipLedPlugin lost=new RockchipLedPlugin();
+            lost.start(lostHost,reachable);waitFor(() -> lostHost.state!=null);follow(lost,255);
+            if(button){
+                // An effect the plugin does not know closes the LED, as a failed write does.
+                lost.onEvent("light.panel",Collections.<String,Object>singletonMap("effect","Unknown"));
+                waitFor(() -> lost.transport()==null&&lostHost.state==null);
+                lost.execute("off",Collections.emptyMap());waitFor(() -> lostHost.saved!=null);
+                lost.execute("detect",Collections.emptyMap());
+            }else{
+                Map<String,Object> gone=new HashMap<>(reachable);gone.put("simulation",false);
+                lost.configure(gone);waitFor(() -> lost.transport()==null&&lostHost.state==null);
+                reachable.put("power",false);lost.configure(reachable);
+            }
+            waitFor(() -> lost.transport()!=null);
+            LedTransport.Simulation led=(LedTransport.Simulation)lost.transport();
+            for(long end=System.nanoTime()+200_000_000L;System.nanoTime()<end;Thread.sleep(5))
+                assert led.output[0]==0:"an LED turned off while unreachable should stay dark, not show "+led.output[0];
+            lost.stop();
+        }
+        System.out.println("PASS: a fade continues from what the effect shows, and an LED turned off while unreachable stays dark");
         // The fade settings as a Home Assistant switch and number.
         Map<String,Object> shared=defaults();shared.put("color","#FFFFFF");shared.put("brightness",100);shared.put("maxDrive",255);
         Host haHost=new Host();RockchipLedPlugin ha=new RockchipLedPlugin();

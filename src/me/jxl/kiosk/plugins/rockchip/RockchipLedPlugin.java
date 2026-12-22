@@ -52,8 +52,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
     private boolean lastPower;
     // Non-null while the selected effect is one of the 19 ported ones —
     // LedMath.frame handles the original five, which need no per-instance
-    // state. A fresh instance every time configure() runs (same as every
-    // other per-effect timing field here), so restarting an effect always
+    // state. startEffect() makes a fresh instance (and resets every other
+    // per-effect timing field here), so restarting an effect always
     // starts from clean state.
     private LedRichEffect richEffect;
     // Output level for fading on and off, multiplied into brightness each frame.
@@ -80,12 +80,12 @@ public final class RockchipLedPlugin implements KioskPlugin {
         Map<String,Object> copy=new HashMap<>(values);
         submit(() -> {
             boolean recheck=transport==null || !Objects.equals(settings.get("simulation"),copy.get("simulation")) || !Objects.equals(settings.get("allowRoot"),copy.get("allowRoot"));
-            boolean first=settings.isEmpty();
-            settings=copy; effectStart=System.nanoTime();testStart=-1;lastFrame=null;
-            // The LED comes up at once when the plugin starts, and turning fading off ends a fade in progress.
-            if(first||fadeMs()==0)fade.jump(Boolean.TRUE.equals(copy.get("power")));
-            Supplier<LedRichEffect> supplier=LedEffectRegistry.RICH_EFFECTS.get(copy.get("effect"));
-            richEffect=supplier!=null?supplier.get():null;
+            boolean restart=restartsEffect(settings,copy);
+            settings=copy;testStart=-1;lastFrame=null;
+            // The LED follows the power setting at once when the plugin starts or opens the LED again,
+            // and turning fading off ends a fade in progress.
+            if(recheck||fadeMs()==0)fade.jump(Boolean.TRUE.equals(copy.get("power")));
+            if(restart)startEffect();
             if (recheck) detect();
             frame();publish();
         });
@@ -117,6 +117,7 @@ public final class RockchipLedPlugin implements KioskPlugin {
         Map<String,Object> values=new HashMap<>(payload);
         submit(() -> {
             if (transport==null) return;
+            Map<String,Object> before=new HashMap<>(settings);
             if (values.get("on") instanceof Boolean) settings.put("power",values.get("on"));
             if (values.containsKey("brightness")) settings.put("brightness",Math.round(unit(values.get("brightness"))*100));
             int[] rgb=LedMath.color((String)settings.get("color"));
@@ -128,7 +129,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
                 if(!Arrays.asList(EFFECTS).contains(effect)) throw new IllegalArgumentException("Unknown LED effect");
                 settings.put("effect",effect);
             }
-            testStart=-1;effectStart=System.nanoTime();lastFrame=null;
+            if(restartsEffect(before,settings))effectStart=System.nanoTime();
+            testStart=-1;lastFrame=null;
             frame();publish();host.saveSettings(settings);
         });
     }
@@ -224,6 +226,20 @@ public final class RockchipLedPlugin implements KioskPlugin {
         }
         lastFrame=null;lastPower=true;status(transport.label(),false);
     }
+    /**
+     * Whether changed settings start the effect over. While the LED is lit, turning it off or back
+     * on does not: the fade would jump to the effect's first frame instead of continuing from what
+     * the LED shows. The effect starts over once the LED is dark.
+     */
+    private boolean restartsEffect(Map<String,Object> before,Map<String,Object> after) {
+        boolean staysOn=Boolean.TRUE.equals(before.get("power"))&&Boolean.TRUE.equals(after.get("power"));
+        return staysOn||!lastPower||!Objects.equals(before.get("effect"),after.get("effect"));
+    }
+    private void startEffect() {
+        effectStart=System.nanoTime();
+        Supplier<LedRichEffect> supplier=LedEffectRegistry.RICH_EFFECTS.get(settings.get("effect"));
+        richEffect=supplier!=null?supplier.get():null;
+    }
     private void frame() throws Exception {
         // The 60 ms loop is too coarse for a fade, so a fade adds its own frames until it ends.
         if(!draw()||fadeFramePending)return;
@@ -233,6 +249,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
     /** Outputs the current frame. Returns whether a fade is in progress. */
     private boolean draw() throws Exception {
         LedTransport device=transport;
+        // An LED that cannot be reached is dark, so a power change meanwhile leaves nothing to fade from.
+        if(device==null)fade.jump(Boolean.TRUE.equals(settings.get("power")));
         if(device==null || !alive.get() || settings.isEmpty())return false;
         long now=TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
         long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-effectStart);
@@ -251,7 +269,7 @@ public final class RockchipLedPlugin implements KioskPlugin {
             if(test<3000){level=1;smooth=false;rgb=new int[3];rgb[(int)(test/1000)]=255;}
             else{testStart=-1;lastFrame=null;}
         }
-        if(level<=0){if(lastPower){check(device.off());lastPower=false;}return fading;}
+        if(level<=0){if(lastPower){check(device.off());lastPower=false;startEffect();}return fading;}
         int limit=((Number)settings.get("maxDrive")).intValue();double brightness=((Number)settings.get("brightness")).doubleValue()*level;
         int[] drive=smooth
             ?dither.levels(new double[]{LedMath.drive(rgb[0],brightness,limit),LedMath.drive(rgb[1],brightness,limit),LedMath.drive(rgb[2],brightness,limit)})
