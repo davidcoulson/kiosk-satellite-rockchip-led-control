@@ -23,9 +23,10 @@ final class LedFade {
     }
     /** Switches to on or off at once, cancelling any ramp in progress. */
     void jump(boolean on) { from=target=on?1:0; duration=0; }
+    /** Whether a ramp is still short of its target. */
+    boolean active(long now) { return duration>0 && now-start<duration; }
     double level(long now) {
-        long elapsed=now-start;
-        if (duration<=0 || elapsed>=duration) return target;
-        return from+(target-from)*Math.max(0,elapsed)/duration;
+        if (!active(now)) return target;
+        return from+(target-from)*Math.max(0,now-start)/duration;
     }
 }

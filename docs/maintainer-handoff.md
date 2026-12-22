@@ -27,7 +27,7 @@ A rerun uses the source from the original release tag. After fixing build code, 
 
 ## SDK maintenance
 
-The vendored interfaces under `sdk/` are compile-time dependencies licensed under Apache-2.0. Compare them with the host interfaces when updating SDK support. SDK 1 includes native files, runtime status, plugin settings, RGB lights, KS observations and transient controls. All examples and plugins use this first public API version.
+The vendored interfaces under `sdk/` are compile-time dependencies licensed under Apache-2.0. Compare them with the host interfaces when updating SDK support. The copy leaves out newer host methods the plugin does not use, since their types need Android classes that `tools/test.py` compiles without; the number methods come from Kiosk Satellite 2026.11.14. SDK 1 includes native files, runtime status, plugin settings, RGB lights, KS observations and transient controls. All examples and plugins use this first public API version.
 
 ## Initial scope
 

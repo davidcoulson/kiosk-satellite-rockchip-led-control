@@ -39,6 +39,30 @@ public final class LedTest {
             listed=true;state=new HashMap<>(value);changes.incrementAndGet();
         }
         public void removeLight(String key){listed=false;state=null;changes.incrementAndGet();}
+        /** The published fade switch and number, null while not listed. */
+        volatile Boolean fade;
+        volatile Double fadeTime;
+        final AtomicInteger fadeUpdates=new AtomicInteger();
+        /** Acts like a KS host from before 2026.11.14, whose PluginHost has no number methods at all. */
+        boolean noNumbers;
+        public void publishSwitch(String key,String name,boolean value){
+            assert key.equals("fade")&&!name.isEmpty();fade=value;fadeUpdates.incrementAndGet();
+        }
+        public void removeSwitch(String key){assert key.equals("fade");fade=null;fadeUpdates.incrementAndGet();}
+        public void publishNumber(String key,String name,Map<String,Object> metadata,Double value){
+            if(noNumbers)throw new NoSuchMethodError("publishNumber");
+            assert key.equals("fade_time")&&!name.isEmpty();
+            // PluginEntities.kt rejects any other field and a value outside the range.
+            assert Arrays.asList("min","max","step","unit","mode").containsAll(metadata.keySet());
+            assert ((Number)metadata.get("max")).intValue()==2000:"the number should share the setting's range";
+            assert value>=((Number)metadata.get("min")).doubleValue()&&value<=((Number)metadata.get("max")).doubleValue();
+            assert Arrays.asList("auto","slider","box").contains(metadata.get("mode"));
+            fadeTime=value;
+        }
+        public void removeNumber(String key){
+            if(noNumbers)throw new NoSuchMethodError("removeNumber");
+            assert key.equals("fade_time");fadeTime=null;
+        }
     }
     private static Map<String,Object> defaults(){
         Map<String,Object> s=new HashMap<>();
@@ -116,6 +140,22 @@ public final class LedTest {
         ramp.toward(false,1000,20_000);ramp.toward(false,1000,20_500);assert ramp.level(20_500)==0.5;
         ramp.toward(true,0,30_000);assert ramp.level(30_000)==1:"no duration switches at once";
         ramp.toward(false,1000,40_000);ramp.jump(false);assert ramp.level(40_000)==0;
+        LedFade busy=new LedFade();assert !busy.active(0);
+        busy.toward(true,1000,0);assert busy.active(0)&&busy.active(999)&&!busy.active(1000);
+        busy.toward(false,0,2000);assert !busy.active(2000):"an instant switch is not a fade in progress";
+        // Dithering: whole levels either side of the exact value that average out to it, starting
+        // where rounding would, and plain rounding below level 2.
+        for(double exact:new double[]{2,2.1,4.94,7.5,14.9,15}){
+            LedDither dither=new LedDither();int sum=0;
+            for(int i=0;i<1000;i++){
+                int level=dither.levels(new double[]{exact,0,0})[0];sum+=level;
+                assert level==Math.floor(exact)||level==Math.ceil(exact):exact+" gave "+level;
+                if(i==0)assert level==Math.round(exact):exact+" started at "+level;
+            }
+            assert Math.abs(sum/1000.0-exact)<0.002:exact+" averaged "+sum/1000.0;
+        }
+        LedDither low=new LedDither();
+        for(int i=0;i<100;i++)assert Arrays.equals(low.levels(new double[]{1.9,1.4,0.4}),new int[]{2,1,0});
         assert LedTransport.Root.quote("a'b").equals("'a'\\''b'");
         Host host=new Host();RockchipLedPlugin plugin=new RockchipLedPlugin();
         plugin.start(host,defaults());waitFor(() -> host.state!=null);
@@ -196,7 +236,60 @@ public final class LedTest {
         List<Integer> start=follow(lit,255);
         assert instant(start):"the plugin should not fade in on start: "+start;
         lit.stop();
+        // The default drive has 16 levels, so rounding alone changes the output 15 times over a fade.
+        // Dithering at the fast fade interval changes it far more often, then takes the last levels once each.
+        Map<String,Object> coarse=defaults();coarse.put("fade",true);coarse.put("power",true);
+        coarse.put("color","#FFFFFF");coarse.put("brightness",100);
+        Host coarseHost=new Host();RockchipLedPlugin stepped=new RockchipLedPlugin();
+        stepped.start(coarseHost,coarse);waitFor(() -> coarseHost.state!=null);follow(stepped,15);
+        stepped.execute("off",Collections.emptyMap());
+        List<Integer> dithered=follow(stepped,0);
+        assert dithered.size()>25:"a fade at drive 15 should dither: "+dithered;
+        assert dithered.indexOf(1)==dithered.size()-2:"the end of a fade should not flicker: "+dithered;
+        // With the fade over, the output holds still again.
+        stepped.onEvent("light.panel",on);follow(stepped,15);Thread.sleep(300);
+        LedTransport.Simulation held=(LedTransport.Simulation)stepped.transport();int[] steady=held.output;
+        Thread.sleep(150);assert held.output==steady&&steady[0]==15:"a steady LED should not be rewritten";
+        stepped.stop();
+        System.out.println("PASS: a fade at drive 15 dithers between levels, ends in single steps and then holds still");
         System.out.println("PASS: fading on and off from Home Assistant and Turn LED off, reversal at a steady rate, instant with fading off and on plugin start");
+        // The fade settings as a Home Assistant switch and number.
+        Map<String,Object> shared=defaults();shared.put("color","#FFFFFF");shared.put("brightness",100);shared.put("maxDrive",255);
+        Host haHost=new Host();RockchipLedPlugin ha=new RockchipLedPlugin();
+        ha.start(haHost,shared);waitFor(() -> haHost.fadeTime!=null);
+        assert !haHost.fade&&haHost.fadeTime==1000;
+        ha.onEvent("switch.fade",on);waitFor(() -> haHost.saved!=null);
+        assert haHost.fade&&haHost.saved.get("fade").equals(true)&&haHost.saved.get("power").equals(false);
+        for(double[] sent:new double[][]{{640,600},{100,100},{2000,2000},{149,100},{600,600}}){
+            haHost.saved=null;ha.onEvent("number.fade_time",Collections.<String,Object>singletonMap("value",sent[0]));
+            waitFor(() -> haHost.saved!=null);
+            assert haHost.fadeTime==sent[1]&&((Number)haHost.saved.get("fadeTime")).doubleValue()==sent[1]:sent[0]+" became "+haHost.fadeTime;
+        }
+        // Light commands leave the fade entities alone, and the light now fades by what was just set.
+        int updates=haHost.fadeUpdates.get();
+        ha.onEvent("light.panel",on);List<Integer> chosen=follow(ha,255);
+        assert ramps(chosen,1):"a fade turned on from Home Assistant should apply: "+chosen;
+        // Turning fading off part-way through a fade ends it at once.
+        haHost.saved=null;ha.execute("off",Collections.emptyMap());waitFor(() -> haHost.saved!=null);
+        assert haHost.fadeUpdates.get()==updates:"light commands should not publish unchanged fade settings";
+        ha.onEvent("switch.fade",Collections.<String,Object>singletonMap("on",false));
+        LedTransport.Simulation dark=(LedTransport.Simulation)ha.transport();
+        long cut=System.nanoTime();waitFor(() -> dark.output[0]==0);
+        assert TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-cut)<300:"turning fading off should end the fade";
+        // The settings page reaches Home Assistant too, and Expose to Home Assistant covers all three.
+        shared.put("fade",true);shared.put("fadeTime",1500);ha.configure(shared);
+        waitFor(() -> haHost.fadeTime==1500);assert haHost.fade;
+        shared.put("exposeLight",false);ha.configure(shared);
+        waitFor(() -> haHost.fade==null&&haHost.fadeTime==null);
+        ha.stop();
+        // Before 2026.11.14 the number is missing, and nothing else is.
+        Host old=new Host();old.noNumbers=true;RockchipLedPlugin without=new RockchipLedPlugin();
+        without.start(old,defaults());waitFor(() -> old.fade!=null);
+        without.onEvent("switch.fade",on);waitFor(() -> old.saved!=null);
+        assert old.fade&&old.fadeTime==null&&old.state!=null&&without.transport()!=null:"an older host should keep the light";
+        assert old.status.startsWith("Simulation"):old.status;
+        without.stop();
+        System.out.println("PASS: fade settings as a Home Assistant switch and number, in step with the settings page, and an older host without numbers");
         for(Thread thread:Thread.getAllStackTraces().keySet())assert !thread.isAlive()||!thread.getName().equals("rockchip-led");
         System.out.println("PASS: channel limits, color math, 19 rich effects, 24-effect entity cap, root argument quoting, simulation, HA commands, settings persistence, entity removal and clean worker shutdown.");
     }

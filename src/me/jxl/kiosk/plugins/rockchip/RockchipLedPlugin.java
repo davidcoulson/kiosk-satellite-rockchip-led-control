@@ -58,6 +58,14 @@ public final class RockchipLedPlugin implements KioskPlugin {
     private LedRichEffect richEffect;
     // Output level for fading on and off, multiplied into brightness each frame.
     private final LedFade fade=new LedFade();
+    private final LedDither dither=new LedDither();
+    // Short enough that the dithering blends into one level instead of being seen as flicker.
+    private static final long FADE_FRAME_MS=8;
+    private boolean fadeFramePending;
+    // The fadeTime setting's range, which its Home Assistant number shares.
+    private static final int FADE_TIME_MIN=100,FADE_TIME_MAX=2000,FADE_TIME_STEP=100;
+    // Fade settings as Home Assistant last saw them, empty while not exposed. Null publishes them again.
+    private List<Object> publishedFade=Collections.emptyList();
 
     public void start(PluginHost host, Map<String,Object> settings) {
         this.host=host;
@@ -65,7 +73,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
         alive.set(true);
         worker=Executors.newSingleThreadScheduledExecutor(r -> {Thread t=new Thread(r,"rockchip-led");t.setDaemon(true);return t;});
         configure(settings);
-        worker.scheduleWithFixedDelay(() -> safe(this::frame),0,60,TimeUnit.MILLISECONDS);
+        // Leaves a fade to its own frames, since dithering needs them evenly spaced.
+        worker.scheduleWithFixedDelay(() -> {if(!fadeFramePending)safe(this::frame);},0,60,TimeUnit.MILLISECONDS);
     }
     public void configure(Map<String,Object> values) {
         Map<String,Object> copy=new HashMap<>(values);
@@ -94,6 +103,16 @@ public final class RockchipLedPlugin implements KioskPlugin {
         });
     }
     public void onEvent(String event,Map<String,Object> payload) {
+        if ("switch.fade".equals(event)) {
+            Boolean on=(Boolean)payload.get("on");
+            submit(() -> saveFade("fade",on));return;
+        }
+        if ("number.fade_time".equals(event)) {
+            // An automation can send any value in the range, not just one on the step.
+            long steps=Math.round(((Number)payload.get("value")).doubleValue()/FADE_TIME_STEP);
+            long time=Math.max(FADE_TIME_MIN,Math.min(FADE_TIME_MAX,steps*FADE_TIME_STEP));
+            submit(() -> saveFade("fadeTime",time));return;
+        }
         if (!"light.panel".equals(event)) return;
         Map<String,Object> values=new HashMap<>(payload);
         submit(() -> {
@@ -206,39 +225,84 @@ public final class RockchipLedPlugin implements KioskPlugin {
         lastFrame=null;lastPower=true;status(transport.label(),false);
     }
     private void frame() throws Exception {
+        // The 60 ms loop is too coarse for a fade, so a fade adds its own frames until it ends.
+        if(!draw()||fadeFramePending)return;
+        fadeFramePending=true;
+        worker.schedule(() -> {fadeFramePending=false;safe(this::frame);},FADE_FRAME_MS,TimeUnit.MILLISECONDS);
+    }
+    /** Outputs the current frame. Returns whether a fade is in progress. */
+    private boolean draw() throws Exception {
         LedTransport device=transport;
-        if(device==null || !alive.get() || settings.isEmpty())return;
+        if(device==null || !alive.get() || settings.isEmpty())return false;
         long now=TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
         long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-effectStart);
         // Follows every power change, whichever path saved it; a no-op once the fade heads there.
         fade.toward(Boolean.TRUE.equals(settings.get("power")),fadeMs(),now);
         double level=fade.level(now);
+        boolean fading=fade.active(now);
+        if(!fading)dither.reset();
         int[] baseColor=LedMath.color((String)settings.get("color"));
         int[] rgb=richEffect!=null
             ?richEffect.tick(elapsed,baseColor)
             :LedMath.frame((String)settings.get("effect"),elapsed,((Number)settings.get("period")).doubleValue(),baseColor);
+        boolean smooth=fading;
         if(testStart>=0) {
             long test=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-testStart);
-            if(test<3000){level=1;rgb=new int[3];rgb[(int)(test/1000)]=255;}
+            if(test<3000){level=1;smooth=false;rgb=new int[3];rgb[(int)(test/1000)]=255;}
             else{testStart=-1;lastFrame=null;}
         }
-        if(level<=0){if(lastPower){check(device.off());lastPower=false;}return;}
+        if(level<=0){if(lastPower){check(device.off());lastPower=false;}return fading;}
         int limit=((Number)settings.get("maxDrive")).intValue();double brightness=((Number)settings.get("brightness")).doubleValue()*level;
-        int[] drive={LedMath.scale(rgb[0],brightness,limit),LedMath.scale(rgb[1],brightness,limit),LedMath.scale(rgb[2],brightness,limit)};
+        int[] drive=smooth
+            ?dither.levels(new double[]{LedMath.drive(rgb[0],brightness,limit),LedMath.drive(rgb[1],brightness,limit),LedMath.drive(rgb[2],brightness,limit)})
+            :new int[]{LedMath.scale(rgb[0],brightness,limit),LedMath.scale(rgb[1],brightness,limit),LedMath.scale(rgb[2],brightness,limit)};
         if(!lastPower||!Arrays.equals(drive,lastFrame)){check(device.write(drive[0],drive[1],drive[2]));lastFrame=drive;lastPower=true;}
+        return fading;
     }
     /**
      * Fade duration for turning on or off, 0 when fading is off. Kiosk Satellite does not
      * pass Home Assistant's transition to plugins, so on/off from Home Assistant uses this too.
      */
-    private long fadeMs(){
-        if(!Boolean.TRUE.equals(settings.get("fade")))return 0;
+    private long fadeMs(){return Boolean.TRUE.equals(settings.get("fade"))?fadeTime():0;}
+    private long fadeTime(){
         Object time=settings.get("fadeTime");
         return time instanceof Number?((Number)time).longValue():1000;
     }
+    /** Applies a fade setting changed in Home Assistant. Leaves the light and its effect alone. */
+    private void saveFade(String key,Object value){
+        settings.put(key,value);
+        // Turning fading off ends a fade in progress, as it does from the settings page.
+        if(fadeMs()==0)fade.jump(Boolean.TRUE.equals(settings.get("power")));
+        publishedFade=null;publishFade();host.saveSettings(settings);
+    }
     /** For tests, which follow the simulated output. */
     LedTransport transport(){return transport;}
-    private void publish(){
+    private void publish(){publishLight();publishFade();}
+    /**
+     * Publishes the fade settings next to the light, only when they change: the host limits how
+     * many entity updates a plugin sends per second, and light commands can come quickly.
+     */
+    private void publishFade(){
+        boolean exposed=Boolean.TRUE.equals(settings.get("exposeLight"));
+        boolean on=Boolean.TRUE.equals(settings.get("fade"));long time=fadeTime();
+        List<Object> state=exposed?Arrays.<Object>asList(on,time):Collections.emptyList();
+        if(state.equals(publishedFade))return;
+        publishedFade=state;
+        if(!exposed){extra(() -> host.removeSwitch("fade"));extra(() -> host.removeNumber("fade_time"));return;}
+        extra(() -> host.publishSwitch("fade","Fade",on));
+        Map<String,Object> range=new HashMap<>();
+        range.put("min",FADE_TIME_MIN);range.put("max",FADE_TIME_MAX);range.put("step",FADE_TIME_STEP);
+        range.put("unit","ms");range.put("mode","slider");
+        extra(() -> host.publishNumber("fade_time","Fade time",range,(double)time));
+    }
+    /**
+     * Runs a host call the LED does not depend on. Kiosk Satellite has numbers from 2026.11.14, and
+     * a failure reaching safe() would close the LED.
+     */
+    private void extra(Runnable call){
+        try{call.run();}catch(RuntimeException|LinkageError unavailable){host.log("Fade settings in Home Assistant: "+unavailable.getMessage());}
+    }
+    private void publishLight(){
         if(!Boolean.TRUE.equals(settings.get("exposeLight"))){host.removeLight("panel");return;}
         String name=Boolean.TRUE.equals(settings.get("simulation"))?"Rockchip LED (simulation)":"Rockchip LED";
         if(transport==null){
