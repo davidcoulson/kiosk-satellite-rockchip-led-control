@@ -337,6 +337,16 @@ public final class LedTest {
         assert old.status.startsWith("Simulation"):old.status;
         without.stop();
         System.out.println("PASS: fade settings as a Home Assistant switch and number, in step with the settings page, and an older host without numbers");
+        // A ported effect chosen in Home Assistant animates instead of showing the solid color.
+        Map<String,Object> solid=defaults();solid.put("power",true);solid.put("color","#FFFFFF");solid.put("brightness",100);solid.put("maxDrive",255);
+        Host effectHost=new Host();RockchipLedPlugin picked=new RockchipLedPlugin();
+        picked.start(effectHost,solid);waitFor(() -> effectHost.state!=null);follow(picked,255);
+        picked.onEvent("light.panel",Collections.<String,Object>singletonMap("effect","Heartbeat Pulse"));
+        LedTransport.Simulation beat=(LedTransport.Simulation)picked.transport();Set<Integer> shown=new HashSet<>();
+        for(long end=System.nanoTime()+1_500_000_000L;System.nanoTime()<end;Thread.sleep(10))shown.add(beat.output[0]);
+        assert shown.size()>3:"Heartbeat Pulse from Home Assistant should animate, showed "+shown;
+        picked.stop();
+        System.out.println("PASS: a ported effect chosen in Home Assistant animates");
         for(Thread thread:Thread.getAllStackTraces().keySet())assert !thread.isAlive()||!thread.getName().equals("rockchip-led");
         System.out.println("PASS: channel limits, color math, 19 rich effects, 24-effect entity cap, root argument quoting, simulation, HA commands, settings persistence, entity removal and clean worker shutdown.");
     }

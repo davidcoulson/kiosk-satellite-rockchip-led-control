@@ -129,7 +129,8 @@ public final class RockchipLedPlugin implements KioskPlugin {
                 if(!Arrays.asList(EFFECTS).contains(effect)) throw new IllegalArgumentException("Unknown LED effect");
                 settings.put("effect",effect);
             }
-            if(restartsEffect(before,settings))effectStart=System.nanoTime();
+            // startEffect(), not just the clock: the 19 ported effects need their own instance.
+            if(restartsEffect(before,settings))startEffect();
             testStart=-1;lastFrame=null;
             frame();publish();host.saveSettings(settings);
         });
@@ -244,7 +245,9 @@ public final class RockchipLedPlugin implements KioskPlugin {
         // The 60 ms loop is too coarse for a fade, so a fade adds its own frames until it ends.
         if(!draw()||fadeFramePending)return;
         fadeFramePending=true;
-        worker.schedule(() -> {fadeFramePending=false;safe(this::frame);},FADE_FRAME_MS,TimeUnit.MILLISECONDS);
+        // stop() can shut the worker down while this frame runs; the fade has nothing left to do then.
+        try{worker.schedule(() -> {fadeFramePending=false;safe(this::frame);},FADE_FRAME_MS,TimeUnit.MILLISECONDS);}
+        catch(RejectedExecutionException stopping){fadeFramePending=false;}
     }
     /** Outputs the current frame. Returns whether a fade is in progress. */
     private boolean draw() throws Exception {
